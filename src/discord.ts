@@ -31,6 +31,29 @@ export interface Attachment {
   readonly data: Blob
 }
 
+// Interaction replies and channel webhooks share the same multipart message format.
+const sendWebhookMessage = (
+  method: "POST" | "PATCH",
+  url: string,
+  payload: object,
+  attachments: ReadonlyArray<Attachment>,
+) =>
+  Effect.gen(function* () {
+    const form = new FormData()
+    form.set(
+      "payload_json",
+      JSON.stringify({ ...payload, attachments: attachments.map((a, id) => ({ id, filename: a.filename })) }),
+    )
+    attachments.forEach((a, i) => form.set(`files[${i}]`, a.data, a.filename))
+    const res = yield* Effect.tryPromise({
+      try: () => fetch(url, { method, body: form }),
+      catch: (cause) => new DiscordApiError({ message: "request failed", cause }),
+    })
+    if (!res.ok) {
+      return yield* new DiscordApiError({ message: `HTTP ${res.status}: ${yield* Effect.promise(() => res.text())}` })
+    }
+  })
+
 /**
  * Fills in a deferred response. The interaction token authorizes this for 15 minutes; no bot token needed.
  * https://discord.com/developers/docs/interactions/receiving-and-responding#edit-original-interaction-response
@@ -41,22 +64,17 @@ export const editOriginalResponse = (
   payload: object,
   attachments: ReadonlyArray<Attachment> = [],
 ) =>
-  Effect.gen(function* () {
-    const form = new FormData()
-    form.set(
-      "payload_json",
-      JSON.stringify({ ...payload, attachments: attachments.map((a, id) => ({ id, filename: a.filename })) }),
-    )
-    attachments.forEach((a, i) => form.set(`files[${i}]`, a.data, a.filename))
-    const res = yield* Effect.tryPromise({
-      try: () =>
-        fetch(`https://discord.com/api/v10/webhooks/${applicationId}/${interactionToken}/messages/@original`, {
-          method: "PATCH",
-          body: form,
-        }),
-      catch: (cause) => new DiscordApiError({ message: "request failed", cause }),
-    })
-    if (!res.ok) {
-      return yield* new DiscordApiError({ message: `HTTP ${res.status}: ${yield* Effect.promise(() => res.text())}` })
-    }
-  })
+  sendWebhookMessage(
+    "PATCH",
+    `https://discord.com/api/v10/webhooks/${applicationId}/${interactionToken}/messages/@original`,
+    payload,
+    attachments,
+  )
+
+/**
+ * Posts a new message through a channel webhook URL (Channel settings → Integrations → Webhooks).
+ * Used for scheduled posts, which have no interaction token to reply to.
+ * https://discord.com/developers/docs/resources/webhook#execute-webhook
+ */
+export const executeWebhook = (webhookUrl: string, payload: object, attachments: ReadonlyArray<Attachment> = []) =>
+  sendWebhookMessage("POST", webhookUrl, payload, attachments)
