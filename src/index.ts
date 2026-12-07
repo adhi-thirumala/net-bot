@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Hono } from "hono"
 import { renderChart } from "./chart"
-import { InteractionType, ResponseType, editOriginalResponse, verifySignature } from "./discord"
+import { InteractionType, ResponseType, editOriginalResponse, executeWebhook, verifySignature } from "./discord"
 import { quoteEmbed } from "./message"
 import { type Range, Ranges, fetchChart, isRange } from "./stock"
 
@@ -16,10 +16,11 @@ interface Interaction {
 
 const SYMBOL = "NET"
 const DEFAULT_RANGE: Range = "1mo"
+const WEEKLY_RANGE: Range = "5d"
 const CHART_FILE = "chart.png"
 
-// Fetches data, renders the chart, and fills in the deferred reply. A chart failure still posts the numbers.
-const answerPriceCommand = (interaction: Interaction, range: Range) =>
+// Fetches data and renders the /net-price message. A chart failure still returns the numbers.
+const priceMessage = (range: Range) =>
   Effect.gen(function* () {
     const [chart, daily] = yield* Effect.all(
       [fetchChart(SYMBOL, range), Ranges[range].interval === "1d" ? Effect.succeed(undefined) : fetchChart(SYMBOL, "1mo")],
@@ -30,18 +31,29 @@ const answerPriceCommand = (interaction: Interaction, range: Range) =>
       Effect.catch((e) => Effect.logError("chart render failed", e).pipe(Effect.as(undefined))),
     )
     const embed = quoteEmbed(chart, daily ?? chart, range, image && `attachment://${CHART_FILE}`)
-    yield* editOriginalResponse(interaction.application_id, interaction.token, { embeds: [embed] }, image ? [image] : [])
+    return { payload: { embeds: [embed] }, attachments: image ? [image] : [] }
   }).pipe(
     Effect.catchTag("QuoteError", (e) =>
       Effect.logError("quote failed", e).pipe(
-        Effect.andThen(
-          editOriginalResponse(interaction.application_id, interaction.token, {
-            content: `⚠️ Couldn't fetch $${SYMBOL} price right now.`,
-          }),
-        ),
+        Effect.as({ payload: { content: `⚠️ Couldn't fetch $${SYMBOL} price right now.` }, attachments: [] }),
       ),
     ),
+  )
+
+// Fills in the deferred reply to /net-price.
+const answerPriceCommand = (interaction: Interaction, range: Range) =>
+  priceMessage(range).pipe(
+    Effect.andThen(({ payload, attachments }) =>
+      editOriginalResponse(interaction.application_id, interaction.token, payload, attachments),
+    ),
     Effect.catch((e) => Effect.logError("price command failed", e)),
+  )
+
+// Posts the /net-price message with the week's chart to the channel behind DISCORD_WEBHOOK_URL.
+const postWeeklyUpdate = (webhookUrl: string) =>
+  priceMessage(WEEKLY_RANGE).pipe(
+    Effect.andThen(({ payload, attachments }) => executeWebhook(webhookUrl, payload, attachments)),
+    Effect.catch((e) => Effect.logError("weekly update failed", e)),
   )
 
 const app = new Hono<AppEnv>()
@@ -75,4 +87,10 @@ app.post("/", async (c) => {
   return Effect.runPromise(program)
 })
 
-export default app
+export default {
+  fetch: app.fetch,
+  // Cron trigger (see cloudflare.config.ts): the weekly Friday post.
+  scheduled(_controller, env, ctx) {
+    ctx.waitUntil(Effect.runPromise(postWeeklyUpdate(env.DISCORD_WEBHOOK_URL)))
+  },
+} satisfies ExportedHandler<Env>
