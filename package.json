@@ -10,10 +10,12 @@
   },
   "devDependencies": {
     "cf": "^1.0.0-rc.7",
+    "discord-api-types": "^0.38.63",
     "typescript": "^7.0.2",
     "wrangler": "^4.171.0"
   },
   "dependencies": {
+    "discord-hono": "^0.23.0",
     "effect": "^4.2.0",
     "hono": "^4.13.23"
   }

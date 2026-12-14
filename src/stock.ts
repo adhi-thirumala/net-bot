@@ -6,18 +6,34 @@ export class QuoteError extends Data.TaggedError("QuoteError")<{
 }> {}
 
 // Ranges offered by /net-price; `interval` keeps each chart at a readable point count.
+// `aliases` are extra words the range option accepts (autocomplete and typed input).
 export const Ranges = {
-  "1d": { label: "1D", interval: "5m", intraday: true },
-  "5d": { label: "5D", interval: "30m", intraday: true },
-  "1mo": { label: "1M", interval: "1d", intraday: false },
-  "3mo": { label: "3M", interval: "1d", intraday: false },
-  "6mo": { label: "6M", interval: "1d", intraday: false },
-  ytd: { label: "YTD", interval: "1d", intraday: false },
-  "1y": { label: "1Y", interval: "1d", intraday: false },
-  "5y": { label: "5Y", interval: "1wk", intraday: false },
+  "1d": { label: "1D", bars: "hourly", aliases: ["day", "today"], interval: "60m", intraday: true },
+  "5d": { label: "5D", bars: "30-min", aliases: ["week", "5 days"], interval: "30m", intraday: true },
+  "1mo": { label: "1M", bars: "daily", aliases: ["month", "1 month"], interval: "1d", intraday: false },
+  "3mo": { label: "3M", bars: "daily", aliases: ["3 months", "quarter"], interval: "1d", intraday: false },
+  "6mo": { label: "6M", bars: "daily", aliases: ["6 months", "half year"], interval: "1d", intraday: false },
+  ytd: { label: "YTD", bars: "daily", aliases: ["year to date"], interval: "1d", intraday: false },
+  "1y": { label: "1Y", bars: "daily", aliases: ["year", "12 months"], interval: "1d", intraday: false },
+  "5y": { label: "5Y", bars: "weekly", aliases: ["5 years"], interval: "1wk", intraday: false },
 } as const
 export type Range = keyof typeof Ranges
-export const isRange = (s: string): s is Range => Object.hasOwn(Ranges, s)
+const RANGE_KEYS = Object.keys(Ranges) as Range[]
+
+const normalize = (s: string) => s.toLowerCase().replace(/[\s-]/g, "")
+const names = (r: Range) => [r, Ranges[r].label, ...Ranges[r].aliases].map(normalize)
+
+/** Range whose key, label, or alias equals `input` (case and spacing ignored). */
+export const parseRange = (input: string): Range | undefined => {
+  const q = normalize(input)
+  return RANGE_KEYS.find((r) => names(r).includes(q))
+}
+
+/** Ranges whose key, label, alias, or bar size contains `input`; all of them for an empty query. */
+export const searchRanges = (input: string): Range[] => {
+  const q = normalize(input)
+  return RANGE_KEYS.filter((r) => [...names(r), Ranges[r].bars].some((n) => n.includes(q)))
+}
 
 const Period = Schema.Struct({ start: Schema.Number, end: Schema.Number })
 const Periods = Schema.Array(Schema.Array(Period))

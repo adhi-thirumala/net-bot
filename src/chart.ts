@@ -13,7 +13,7 @@ const labelFormat = (range: Range, timeZone: string) =>
   new Intl.DateTimeFormat(
     "en-US",
     range === "1d"
-      ? { timeZone, hour: "numeric", minute: "2-digit" }
+      ? { timeZone, hour: "numeric" }
       : range === "5d"
         ? { timeZone, weekday: "short", hour: "numeric" }
         : range === "5y"

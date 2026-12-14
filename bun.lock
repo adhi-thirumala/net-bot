@@ -5,11 +5,13 @@
     "": {
       "name": "net-bot",
       "dependencies": {
+        "discord-hono": "^0.23.0",
         "effect": "^4.2.0",
         "hono": "^4.13.23",
       },
       "devDependencies": {
         "cf": "^1.0.0-rc.7",
+        "discord-api-types": "^0.38.63",
         "typescript": "^7.0.2",
         "wrangler": "^4.171.0",
       },
@@ -237,6 +239,10 @@
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
     "devtools-protocol": ["devtools-protocol@0.0.1182435", "", {}, "sha512-EmlkWb62wSbQNE1gRZZsi4KZYRaF5Skpp183LhRU7+sadKR06O1dHCjZmFSEG6Kv7P6S/UYLxcY3NlYwqKM99w=="],
+
+    "discord-api-types": ["discord-api-types@0.38.63", "", {}, "sha512-pF6Qq+htBYCFqIxUWdekF1at2kVVGJ5d1d6n3QkIdLyElofFUOsAsgmfdgs+W7qT5MqnQyLzJRgptJ5i3jDwHg=="],
+
+    "discord-hono": ["discord-hono@0.23.0", "", { "peerDependencies": { "discord-api-types": ">=0.38.0", "hono": ">=4.x" }, "optionalPeers": ["discord-api-types", "hono"] }, "sha512-58LvzfkSS8IgA6n8iV89hB0I9wVCTHAXvLcs9NBP0UIyG+GoZM6Nc2T8Dj+haYogqHJlN32p57Ldbcfh4ZYl3Q=="],
 
     "dotenv": ["dotenv@16.3.1", "", {}, "sha512-IPzF4w4/Rd94bA9imS68tZBaYyBWSCE47V1RGuMrB94iyTOIEwRmVL2x/4An+6mETpLrKJ5hQkB8W4kFAadeIQ=="],
 

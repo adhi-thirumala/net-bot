@@ -16,7 +16,7 @@ export interface AlpacaKeys {
 const BASE = "https://data.alpaca.markets/v2/stocks"
 
 // Bar sizes matching Yahoo's intervals for the intraday ranges.
-const TIMEFRAMES: Partial<Record<Range, string>> = { "1d": "5Min", "5d": "30Min" }
+const TIMEFRAMES: Partial<Record<Range, string>> = { "1d": "1Hour", "5d": "30Min" }
 
 // Reach back to the overnight session that precedes the first Yahoo bar (4 am ET back to 8 pm ET).
 const OVERNIGHT_LOOKBACK_MS = 8 * 60 * 60 * 1000
