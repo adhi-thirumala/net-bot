@@ -19,6 +19,9 @@ export const Ranges = {
 export type Range = keyof typeof Ranges
 export const isRange = (s: string): s is Range => Object.hasOwn(Ranges, s)
 
+const Period = Schema.Struct({ start: Schema.Number, end: Schema.Number })
+const Periods = Schema.Array(Schema.Array(Period))
+
 // Yahoo Finance chart endpoint: public, no API key.
 const ChartResponse = Schema.Struct({
   chart: Schema.Struct({
@@ -30,11 +33,15 @@ const ChartResponse = Schema.Struct({
           exchangeTimezoneName: Schema.String,
           longName: Schema.optional(Schema.String),
           regularMarketPrice: Schema.Number,
+          regularMarketTime: Schema.Number,
           chartPreviousClose: Schema.Number,
           regularMarketDayHigh: Schema.optional(Schema.Number),
           regularMarketDayLow: Schema.optional(Schema.Number),
           fiftyTwoWeekHigh: Schema.optional(Schema.Number),
           fiftyTwoWeekLow: Schema.optional(Schema.Number),
+          currentTradingPeriod: Schema.Struct({ pre: Period, regular: Period, post: Period }),
+          // Per-day session windows; only present for intraday intervals with includePrePost.
+          tradingPeriods: Schema.optional(Schema.Struct({ pre: Periods, regular: Periods, post: Periods })),
         }),
         // Absent when the range has no bars yet (e.g. 1d before the open).
         timestamp: Schema.optional(Schema.Array(Schema.Number)),
@@ -51,12 +58,27 @@ export interface Point {
   readonly close: number
 }
 
+export type Session = "pre" | "regular" | "post" | "overnight"
+
+/** One trading day's session windows, epoch seconds, end-exclusive. */
+interface TradingDay {
+  readonly pre: { readonly start: number; readonly end: number }
+  readonly regular: { readonly start: number; readonly end: number }
+  readonly post: { readonly start: number; readonly end: number }
+}
+
 export interface Chart {
   readonly symbol: string
   readonly name: string
   readonly currency: string
   readonly timeZone: string
+  /** Newest known price; from an extended session when it traded after the regular close. */
   readonly price: number
+  readonly priceTime: Date
+  readonly session: Session
+  /** Last regular-session price (the close outside regular hours). */
+  readonly regularPrice: number
+  readonly regularTime: Date
   /** Close before the first bar; baseline for the range's change. */
   readonly previousClose: number
   readonly dayHigh: number | undefined
@@ -64,11 +86,48 @@ export interface Chart {
   readonly yearHigh: number | undefined
   readonly yearLow: number | undefined
   readonly points: ReadonlyArray<Point>
+  readonly tradingDays: ReadonlyArray<TradingDay>
+}
+
+/**
+ * Session a timestamp falls in. Uses Yahoo's per-day windows (exact on half days), else the usual
+ * exchange clock: pre 4:00–9:30, regular 9:30–16:00, post 16:00–20:00, overnight 20:00–4:00.
+ */
+export const sessionAt = (time: Date, chart: Pick<Chart, "tradingDays" | "timeZone">): Session => {
+  const t = time.getTime() / 1000
+  for (const d of chart.tradingDays) {
+    if (t >= d.pre.start && t < d.post.end) return t < d.regular.start ? "pre" : t < d.regular.end ? "regular" : "post"
+  }
+  const { hour, minute } = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", { timeZone: chart.timeZone, hour: "numeric", minute: "numeric", hourCycle: "h23" })
+      .formatToParts(time)
+      .map((p) => [p.type, Number(p.value)]),
+  )
+  const minutes = hour! * 60 + minute!
+  return minutes < 4 * 60 ? "overnight" : minutes < 9 * 60 + 30 ? "pre" : minutes < 16 * 60 ? "regular" : minutes < 20 * 60 ? "post" : "overnight"
+}
+
+/** Uses `latest` as the headline price when it traded after the current price. */
+export const withLatest = (chart: Chart, latest: Point | undefined): Chart => {
+  if (!latest || latest.time <= chart.priceTime) return chart
+  const session = sessionAt(latest.time, chart)
+  // Anything after the regular close is extended, even inside 9:30–16:00 (half days without Yahoo windows).
+  return { ...chart, price: latest.close, priceTime: latest.time, session: session === "regular" ? "post" : session }
+}
+
+/** Merges extra bars into the chart, sorted by time; Yahoo's bar wins on duplicate timestamps. */
+export const withPoints = (chart: Chart, extra: ReadonlyArray<Point>): Chart => {
+  if (extra.length === 0) return chart
+  const byTime = new Map(extra.map((p) => [p.time.getTime(), p]))
+  for (const p of chart.points) byTime.set(p.time.getTime(), p)
+  return { ...chart, points: [...byTime.values()].sort((a, b) => a.time.getTime() - b.time.getTime()) }
 }
 
 export const fetchChart = (symbol: string, range: Range) =>
   Effect.gen(function* () {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${Ranges[range].interval}&range=${range}`
+    const { interval, intraday } = Ranges[range]
+    // Pre/post-market bars only exist at intraday intervals; Yahoo has no overnight bars at all.
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}${intraday ? "&includePrePost=true" : ""}`
     const res = yield* Effect.tryPromise({
       // Yahoo rejects requests without a browser-ish User-Agent.
       try: () => fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (net-bot)" } }),
@@ -92,19 +151,35 @@ export const fetchChart = (symbol: string, range: Range) =>
       if (close != null) points.push({ time: new Date(t * 1000), close })
     })
 
-    return {
+    const periods = meta.tradingPeriods
+    const tradingDays: TradingDay[] = [meta.currentTradingPeriod]
+    periods?.regular.forEach((day, i) => {
+      const pre = periods.pre[i]?.[0]
+      const regular = day[0]
+      const post = periods.post[i]?.[0]
+      if (pre && regular && post) tradingDays.push({ pre, regular, post })
+    })
+
+    const regularTime = new Date(meta.regularMarketTime * 1000)
+    const chart: Chart = {
       symbol: meta.symbol,
       name: meta.longName ?? meta.symbol,
       currency: meta.currency,
       timeZone: meta.exchangeTimezoneName,
       price: meta.regularMarketPrice,
+      priceTime: regularTime,
+      session: "regular",
+      regularPrice: meta.regularMarketPrice,
+      regularTime,
       previousClose: meta.chartPreviousClose,
       dayHigh: meta.regularMarketDayHigh,
       dayLow: meta.regularMarketDayLow,
       yearHigh: meta.fiftyTwoWeekHigh,
       yearLow: meta.fiftyTwoWeekLow,
       points,
-    } satisfies Chart
+      tradingDays,
+    }
+    return intraday ? withLatest(chart, points.at(-1)) : chart
   }).pipe(Effect.timeout("5 seconds"))
 
 export interface DailyChange {

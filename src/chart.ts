@@ -1,5 +1,5 @@
 import { Data, Effect } from "effect"
-import { type Chart, Ranges, type Range, signed } from "./stock"
+import { type Chart, Ranges, type Range, sessionAt, signed } from "./stock"
 
 export class ChartRenderError extends Data.TaggedError("ChartRenderError")<{
   readonly message: string
@@ -34,6 +34,22 @@ const chartConfig = (chart: Chart, range: Range) => {
   // Evenly thin long series, always keeping the latest point.
   const step = Math.ceil(chart.points.length / MAX_POINTS)
   const points = chart.points.filter((_, i) => (chart.points.length - 1 - i) % step === 0)
+  // Shade each run of pre/post/overnight bars; daily bars are all regular.
+  const extended = points.map((p) => Ranges[range].intraday && sessionAt(p.time, chart) !== "regular")
+  const sessionBoxes: Record<string, object> = {}
+  extended.forEach((ext, i) => {
+    if (!ext || extended[i - 1]) return
+    let end = i
+    while (extended[end + 1]) end++
+    sessionBoxes[`extended${i}`] = {
+      type: "box",
+      xMin: i - 0.5,
+      xMax: end + 0.5,
+      backgroundColor: "rgba(255,255,255,0.05)",
+      borderWidth: 0,
+      drawTime: "beforeDatasetsDraw",
+    }
+  })
   return {
     type: "line",
     data: {
@@ -55,6 +71,7 @@ const chartConfig = (chart: Chart, range: Range) => {
         legend: { display: false },
         annotation: {
           annotations: {
+            ...sessionBoxes,
             baseline: {
               type: "line",
               yMin: chart.previousClose,

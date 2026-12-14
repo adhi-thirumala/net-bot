@@ -1,7 +1,13 @@
 import { DOWN, UP } from "./chart"
-import { type Chart, Ranges, type Range, dailyChanges, signed } from "./stock"
+import { type Chart, Ranges, type Range, type Session, dailyChanges, signed } from "./stock"
 
 const RECENT_DAYS = 5
+
+const SESSION_LABELS: Record<Exclude<Session, "regular">, string> = {
+  pre: "🌅 pre-market",
+  post: "🌆 after hours",
+  overnight: "🌙 overnight",
+}
 
 const money = (n: number | undefined) => (n === undefined ? "—" : n.toFixed(2))
 
@@ -21,15 +27,22 @@ export const quoteEmbed = (chart: Chart, daily: Chart, range: Range, image: stri
     day: "numeric",
   })
 
+  const weekdayFmt = new Intl.DateTimeFormat("en-US", { timeZone: chart.timeZone, weekday: "short" })
+
   const recent = days
     .slice(-RECENT_DAYS)
     .reverse()
     .map((d) => `${d.change >= 0 ? "🟢" : "🔴"} \`${dayFmt.format(d.time).padEnd(11)} ${d.close.toFixed(2).padStart(8)}  ${`${signed(d.changePercent)}%`.padStart(7)}\``)
     .join("\n")
 
-  const headline = today
-    ? `**${money(chart.price)} ${chart.currency}**  ${today.change >= 0 ? "📈" : "📉"} ${signed(today.change)} (${signed(today.changePercent)}%) on ${dayFmt.format(today.time)}`
-    : `**${money(chart.price)} ${chart.currency}**`
+  const dayLine = today
+    ? `${today.change >= 0 ? "📈" : "📉"} ${signed(today.change)} (${signed(today.changePercent)}%) on ${dayFmt.format(today.time)}`
+    : ""
+  const headline =
+    chart.session === "regular"
+      ? `**${money(chart.price)} ${chart.currency}**  ${dayLine}`
+      : `**${money(chart.price)} ${chart.currency}**  ${SESSION_LABELS[chart.session]} (${signed((chart.price / chart.regularPrice - 1) * 100)}% vs ${weekdayFmt.format(chart.regularTime)} close)\n` +
+        `${money(chart.regularPrice)} close  ${dayLine}`
 
   return {
     title: `$${chart.symbol} · ${chart.name}`,
@@ -47,7 +60,7 @@ export const quoteEmbed = (chart: Chart, daily: Chart, range: Range, image: stri
       ...(recent ? [{ name: `Last ${Math.min(RECENT_DAYS, days.length)} trading days`, value: recent }] : []),
     ],
     ...(image ? { image: { url: image } } : {}),
-    footer: { text: "Data: Yahoo Finance · prices may be delayed" },
+    footer: { text: "Data: Yahoo Finance, Alpaca · prices may be delayed" },
     timestamp: new Date().toISOString(),
   }
 }

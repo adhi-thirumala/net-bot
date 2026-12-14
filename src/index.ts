@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Hono } from "hono"
+import { withAlpaca } from "./alpaca"
 import { renderChart } from "./chart"
 import { InteractionType, ResponseType, editOriginalResponse, verifySignature } from "./discord"
 import { quoteEmbed } from "./message"
@@ -19,10 +20,15 @@ const DEFAULT_RANGE: Range = "1mo"
 const CHART_FILE = "chart.png"
 
 // Fetches data, renders the chart, and fills in the deferred reply. A chart failure still posts the numbers.
-const answerPriceCommand = (interaction: Interaction, range: Range) =>
+const answerPriceCommand = (interaction: Interaction, range: Range, env: Env) =>
   Effect.gen(function* () {
     const [chart, daily] = yield* Effect.all(
-      [fetchChart(SYMBOL, range), Ranges[range].interval === "1d" ? Effect.succeed(undefined) : fetchChart(SYMBOL, "1mo")],
+      [
+        fetchChart(SYMBOL, range).pipe(
+          Effect.flatMap((c) => withAlpaca(c, range, { keyId: env.ALPACA_KEY_ID, secretKey: env.ALPACA_SECRET_KEY })),
+        ),
+        Ranges[range].interval === "1d" ? Effect.succeed(undefined) : fetchChart(SYMBOL, "1mo"),
+      ],
       { concurrency: "unbounded" },
     )
     const image = yield* renderChart(chart, range).pipe(
@@ -66,7 +72,7 @@ app.post("/", async (c) => {
       const requested = interaction.data.options?.find((o) => o.name === "range")?.value
       const range = typeof requested === "string" && isRange(requested) ? requested : DEFAULT_RANGE
       // Two upstream fetches plus a chart render can exceed Discord's 3s window, so defer and edit later.
-      c.executionCtx.waitUntil(Effect.runPromise(answerPriceCommand(interaction, range)))
+      c.executionCtx.waitUntil(Effect.runPromise(answerPriceCommand(interaction, range, c.env)))
       return c.json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE })
     }
     return c.json({ error: "unknown interaction" }, 400)
