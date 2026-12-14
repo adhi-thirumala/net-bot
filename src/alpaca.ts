@@ -1,5 +1,6 @@
 import { Data, Effect, Schema } from "effect"
-import { type Chart, type Point, type Range, sessionAt, withLatest, withPoints } from "./stock"
+import { cachedJson } from "./cache"
+import { type Chart, type Point, type Range, Ranges, sessionAt, withLatest, withPoints } from "./stock"
 
 export class AlpacaError extends Data.TaggedError("AlpacaError")<{
   readonly message: string
@@ -26,7 +27,10 @@ const BarsResponse = Schema.Struct({
 })
 const LatestTradeResponse = Schema.Struct({ trade: Schema.Struct({ t: Schema.String, p: Schema.Number }) })
 
-const get = <S extends Schema.Top>(keys: AlpacaKeys, url: string, schema: S) =>
+// The delayed trade advances continuously; keep it for KV's minimum TTL.
+const LATEST_TRADE_TTL_SECONDS = 60
+
+const fetchJson = (keys: AlpacaKeys, url: string) =>
   Effect.gen(function* () {
     const res = yield* Effect.tryPromise({
       try: () =>
@@ -36,41 +40,54 @@ const get = <S extends Schema.Top>(keys: AlpacaKeys, url: string, schema: S) =>
     if (!res.ok) {
       return yield* new AlpacaError({ message: `upstream HTTP ${res.status}: ${yield* Effect.promise(() => res.text())}` })
     }
-    const json = yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: () => res.json(),
       catch: (cause) => new AlpacaError({ message: "invalid JSON", cause }),
     })
-    return yield* Schema.decodeUnknownEffect(schema)(json).pipe(
-      Effect.mapError((cause) => new AlpacaError({ message: "unexpected response shape", cause })),
-    )
   })
 
+/** GET `url` as `schema`, through the cache (keyed by URL; it carries no credentials). */
+const get = <S extends Schema.Top>(keys: AlpacaKeys, cache: KVNamespace, url: string, ttlSeconds: number, schema: S) =>
+  cachedJson(cache, url, ttlSeconds, fetchJson(keys, url)).pipe(
+    Effect.flatMap((json) =>
+      Schema.decodeUnknownEffect(schema)(json).pipe(
+        Effect.mapError((cause) => new AlpacaError({ message: "unexpected response shape", cause })),
+      ),
+    ),
+  )
+
 /** All-session SIP bars since `start`. One page: the intraday ranges stay far below the 10000 limit. */
-const fetchBars = (keys: AlpacaKeys, symbol: string, timeframe: string, start: Date) =>
+const fetchBars = (keys: AlpacaKeys, cache: KVNamespace, symbol: string, range: Range, timeframe: string, start: Date) =>
   get(
     keys,
+    cache,
     `${BASE}/${encodeURIComponent(symbol)}/bars?timeframe=${timeframe}&start=${start.toISOString()}&feed=sip&limit=10000`,
+    Ranges[range].cacheTtl,
     BarsResponse,
   ).pipe(Effect.map(({ bars }) => (bars ?? []).map((b): Point => ({ time: new Date(b.t), close: b.c }))))
 
-const fetchLatestTrade = (keys: AlpacaKeys, symbol: string) =>
-  get(keys, `${BASE}/${encodeURIComponent(symbol)}/trades/latest?feed=delayed_sip`, LatestTradeResponse).pipe(
-    Effect.map(({ trade }): Point => ({ time: new Date(trade.t), close: trade.p })),
-  )
+const fetchLatestTrade = (keys: AlpacaKeys, cache: KVNamespace, symbol: string) =>
+  get(
+    keys,
+    cache,
+    `${BASE}/${encodeURIComponent(symbol)}/trades/latest?feed=delayed_sip`,
+    LATEST_TRADE_TTL_SECONDS,
+    LatestTradeResponse,
+  ).pipe(Effect.map(({ trade }): Point => ({ time: new Date(trade.t), close: trade.p })))
 
 /**
  * Adds what Yahoo lacks: overnight bars on intraday ranges, and the latest extended-hours trade as the headline
  * price. Any Alpaca failure falls back to the Yahoo-only chart.
  */
-export const withAlpaca = (chart: Chart, range: Range, keys: AlpacaKeys) => {
+export const withAlpaca = (chart: Chart, range: Range, keys: AlpacaKeys, cache: KVNamespace) => {
   const timeframe = TIMEFRAMES[range]
   const first = chart.points[0]
   return Effect.all(
     [
       timeframe && first
-        ? fetchBars(keys, chart.symbol, timeframe, new Date(first.time.getTime() - OVERNIGHT_LOOKBACK_MS))
+        ? fetchBars(keys, cache, chart.symbol, range, timeframe, new Date(first.time.getTime() - OVERNIGHT_LOOKBACK_MS))
         : Effect.succeed([]),
-      fetchLatestTrade(keys, chart.symbol),
+      fetchLatestTrade(keys, cache, chart.symbol),
     ],
     { concurrency: "unbounded" },
   ).pipe(

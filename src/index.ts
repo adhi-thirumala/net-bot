@@ -37,10 +37,12 @@ const answerPriceCommand = (c: CommandContext<AppEnv>, range: Range) =>
     const env = c.env
     const [chart, daily] = yield* Effect.all(
       [
-        fetchChart(SYMBOL, range).pipe(
-          Effect.flatMap((c) => withAlpaca(c, range, { keyId: env.ALPACA_KEY_ID, secretKey: env.ALPACA_SECRET_KEY })),
+        fetchChart(SYMBOL, range, env.CACHE).pipe(
+          Effect.flatMap((c) =>
+            withAlpaca(c, range, { keyId: env.ALPACA_KEY_ID, secretKey: env.ALPACA_SECRET_KEY }, env.CACHE),
+          ),
         ),
-        Ranges[range].interval === "1d" ? Effect.succeed(undefined) : fetchChart(SYMBOL, "1mo"),
+        Ranges[range].interval === "1d" ? Effect.succeed(undefined) : fetchChart(SYMBOL, "1mo", env.CACHE),
       ],
       { concurrency: "unbounded" },
     )

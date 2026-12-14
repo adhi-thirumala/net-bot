@@ -9,6 +9,8 @@ export default defineConfig({
 			enabled: true,
 		},
 		env: {
+			// Upstream API responses (Yahoo, Alpaca), expiring per bar size; see `cacheTtl` in src/stock.ts.
+			CACHE: bindings.kv(),
 			// Discord app credentials, read by discord-hono; set with `cf workers secrets update`, locally via .env.
 			// Public key verifies requests; app ID + bot token edit deferred replies.
 			DISCORD_PUBLIC_KEY: bindings.secret(),

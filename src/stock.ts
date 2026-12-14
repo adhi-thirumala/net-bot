@@ -1,4 +1,5 @@
 import { Data, Effect, Schema } from "effect"
+import { cachedJson } from "./cache"
 
 export class QuoteError extends Data.TaggedError("QuoteError")<{
   readonly message: string
@@ -7,15 +8,18 @@ export class QuoteError extends Data.TaggedError("QuoteError")<{
 
 // Ranges offered by /net-price; `interval` keeps each chart at a readable point count.
 // `aliases` are extra words the range option accepts (autocomplete and typed input).
+// `cacheTtl` (seconds) keeps upstream responses for a quarter of a bar, capped at 15 min: the newest bar and the
+// headline price move live, and a Yahoo price older than Alpaca's 15-min-delayed trade would let that trade
+// replace it mid-session (see `withLatest`).
 export const Ranges = {
-  "1d": { label: "1D", bars: "hourly", aliases: ["day", "today"], interval: "60m", intraday: true },
-  "5d": { label: "5D", bars: "30-min", aliases: ["week", "5 days"], interval: "30m", intraday: true },
-  "1mo": { label: "1M", bars: "daily", aliases: ["month", "1 month"], interval: "1d", intraday: false },
-  "3mo": { label: "3M", bars: "daily", aliases: ["3 months", "quarter"], interval: "1d", intraday: false },
-  "6mo": { label: "6M", bars: "daily", aliases: ["6 months", "half year"], interval: "1d", intraday: false },
-  ytd: { label: "YTD", bars: "daily", aliases: ["year to date"], interval: "1d", intraday: false },
-  "1y": { label: "1Y", bars: "daily", aliases: ["year", "12 months"], interval: "1d", intraday: false },
-  "5y": { label: "5Y", bars: "weekly", aliases: ["5 years"], interval: "1wk", intraday: false },
+  "1d": { label: "1D", bars: "hourly", aliases: ["day", "today"], interval: "60m", intraday: true, cacheTtl: 15 * 60 },
+  "5d": { label: "5D", bars: "30-min", aliases: ["week", "5 days"], interval: "30m", intraday: true, cacheTtl: 450 },
+  "1mo": { label: "1M", bars: "daily", aliases: ["month", "1 month"], interval: "1d", intraday: false, cacheTtl: 15 * 60 },
+  "3mo": { label: "3M", bars: "daily", aliases: ["3 months", "quarter"], interval: "1d", intraday: false, cacheTtl: 15 * 60 },
+  "6mo": { label: "6M", bars: "daily", aliases: ["6 months", "half year"], interval: "1d", intraday: false, cacheTtl: 15 * 60 },
+  ytd: { label: "YTD", bars: "daily", aliases: ["year to date"], interval: "1d", intraday: false, cacheTtl: 15 * 60 },
+  "1y": { label: "1Y", bars: "daily", aliases: ["year", "12 months"], interval: "1d", intraday: false, cacheTtl: 15 * 60 },
+  "5y": { label: "5Y", bars: "weekly", aliases: ["5 years"], interval: "1wk", intraday: false, cacheTtl: 15 * 60 },
 } as const
 export type Range = keyof typeof Ranges
 const RANGE_KEYS = Object.keys(Ranges) as Range[]
@@ -139,11 +143,8 @@ export const withPoints = (chart: Chart, extra: ReadonlyArray<Point>): Chart => 
   return { ...chart, points: [...byTime.values()].sort((a, b) => a.time.getTime() - b.time.getTime()) }
 }
 
-export const fetchChart = (symbol: string, range: Range) =>
+const fetchJson = (url: string) =>
   Effect.gen(function* () {
-    const { interval, intraday } = Ranges[range]
-    // Pre/post-market bars only exist at intraday intervals; Yahoo has no overnight bars at all.
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}${intraday ? "&includePrePost=true" : ""}`
     const res = yield* Effect.tryPromise({
       // Yahoo rejects requests without a browser-ish User-Agent.
       try: () => fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (net-bot)" } }),
@@ -152,10 +153,18 @@ export const fetchChart = (symbol: string, range: Range) =>
     if (!res.ok) {
       return yield* new QuoteError({ message: `upstream HTTP ${res.status}` })
     }
-    const json = yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: () => res.json(),
       catch: (cause) => new QuoteError({ message: "invalid JSON", cause }),
     })
+  })
+
+export const fetchChart = (symbol: string, range: Range, cache: KVNamespace) =>
+  Effect.gen(function* () {
+    const { interval, intraday, cacheTtl } = Ranges[range]
+    // Pre/post-market bars only exist at intraday intervals; Yahoo has no overnight bars at all.
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}${intraday ? "&includePrePost=true" : ""}`
+    const json = yield* cachedJson(cache, url, cacheTtl, fetchJson(url))
     const { meta, timestamp = [], indicators } = (yield* Schema.decodeUnknownEffect(ChartResponse)(json).pipe(
       Effect.mapError((cause) => new QuoteError({ message: "unexpected response shape", cause })),
     )).chart.result[0]
